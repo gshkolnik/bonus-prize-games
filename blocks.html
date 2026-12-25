@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bonus Prize Blocks</title>
+<meta name="claude:search" content="A 16-bit style platform game with a cute pixel dinosaur. Walk left and right, jump into one of five question-mark blocks, and break it to reveal a bonus prize.">
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #12101c; color: #f8f0d8; min-height: 100vh;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+    font-family: "Press Start 2P", "Courier New", monospace; padding: 12px;
+    user-select: none; -webkit-user-select: none;
+  }
+  #stage {
+    position: relative; width: min(100%, 960px, calc((100vh - 130px) * 16 / 9)); min-width: 300px;
+    aspect-ratio: 16 / 9; container-type: inline-size;
+    border: 4px solid #f8f0d8; box-shadow: 0 0 0 4px #5a4a78;
+  }
+  canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+  #popup {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(8, 6, 20, .6);
+  }
+  #popup.show { display: flex; }
+  .box {
+    width: 84%; padding: 4cqw 3cqw; text-align: center; background: #1c2a78;
+    border: .8cqw solid #f8f0d8; box-shadow: 0 0 0 .8cqw #101030, 0 0 0 1.6cqw #e8b830;
+    animation: pop .35s steps(5) both;
+  }
+  .box h1 { font-size: 3.4cqw; color: #ffd840; line-height: 1.6; text-shadow: .4cqw .4cqw #000; }
+  .box p { font-size: 2.8cqw; line-height: 1.8; margin-top: 3cqw; }
+  .box small { display: block; font-size: 1.6cqw; margin-top: 3.5cqw; color: #a8b8f8; }
+  @keyframes pop { from { transform: scale(.1); } 80% { transform: scale(1.08); } to { transform: scale(1); } }
+  .hint { font-size: 10px; line-height: 1.8; text-align: center; color: #b8a8d8; }
+  .pad { display: flex; gap: 12px; }
+  .pad button {
+    font: inherit; font-size: 14px; min-width: 72px; padding: 14px; color: #f8f0d8;
+    background: #5a4a78; border: 3px solid #f8f0d8; touch-action: none; cursor: pointer;
+  }
+  .pad button:active { background: #7a68a0; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="320" height="180" aria-label="A cute dinosaur below five question-mark blocks"></canvas>
+  <div id="popup" role="alertdialog" aria-live="assertive">
+    <div class="box">
+      <h1>&#9733; Achievement unlocked &#9733;</h1>
+      <p>You're getting an iPhone upgrade.</p>
+      <small>Press Enter to continue</small>
+    </div>
+  </div>
+</div>
+<div class="hint">&larr; &rarr; to walk &middot; Space or &uarr; to jump<br>(click the game first if keys don't respond)</div>
+<div class="pad">
+  <button id="left" aria-label="Walk left">&#9664;</button>
+  <button id="jump">JUMP</button>
+  <button id="right" aria-label="Walk right">&#9654;</button>
+</div>
+
+<script>
+const ctx = document.getElementById('game').getContext('2d');
+const popup = document.getElementById('popup');
+const BLOCKS = [48, 104, 160, 216, 272];   // center x of each block
+const GROUND = 150, BLOCK_Y = 70, SIZE = 24;
+const hero = { x: 132, rise: 0, vy: 0, dir: 'right', step: 0, moving: false };
+const held = { left: false, right: false };
+let broken = -1, shownAt = 0, debris = [], audio;
+
+const rect = (x, y, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(Math.round(x), Math.round(y), w, h); };
+
+// k outline, g green, d spikes, l belly, w eye shine, p cheek
+const DINO_SIDE = [           // facing right; mirrored for left
+  '.........kkkkkk.....',
+  '........kggggggk....',
+  '.......dkgggwkggk...',
+  '......ddkgggkkgggk..',
+  '.......kggggggggkgk.',
+  '......dkgggggppgggk.',
+  '.....ddkggggggkkkk..',
+  '.......kgggggggk....',
+  '.k....dkggglllk.....',
+  'kgk..ddkgggllllkk...',
+  'kggk..kggggllllggk..',
+  '.kggkkgggggllllkk...',
+  '..kggggggggllllk....',
+  '...kkggggggglllk....',
+  '.....kkggggggkk.....'
+];
+const DINO_BACK = [           // walking away, toward the chests
+  '......kkkkkkkk......',
+  '.....kggggggggk.....',
+  '....kgggggggggk.....',
+  '....kggggddggggk....',
+  '....kggggddggggk....',
+  '....kpgggggggppk....',
+  '.....kgggddgggk.....',
+  '......kggddggk......',
+  '.....kggggggggk.....',
+  '...kkgggddddgggkk...',
+  '..kggkgggddgggkggk..',
+  '...kkggggggggggkk...',
+  '....kgggddddgggk....',
+  '....kggggggggggk....',
+  '.....kkggggggkk.....'
+];
+const COLORS = { k: '#143820', g: '#6cd058', d: '#f89030', l: '#f8f0a8', w: '#fff', p: '#f880a0' };
+
+function drawHero() {
+  const x = Math.round(hero.x) - 10, y = Math.round(GROUND - 19 - hero.rise);
+  const air = hero.rise > 0;
+  const s = !air && hero.moving ? Math.floor(hero.step / 8) % 2 : 0;
+  rect(x + 3, GROUND - 2, 14, 3, 'rgba(0,0,0,.3)');
+  [[5, air ? 2 : s], [11, air ? 2 : hero.moving ? 1 - s : 0]].forEach(([fx, lift]) => {
+    rect(x + fx, y + 14 - lift, 5, 5, COLORS.k);
+    rect(x + fx + 1, y + 14 - lift, 3, 4, COLORS.g);
+  });
+  DINO_SIDE.forEach((row, j) => [...row].forEach((c, i) => {
+    if (c !== '.') rect(x + (hero.dir === 'left' ? 19 - i : i), y + j - s, 1, 1, COLORS[c]);
+  }));
+}
+
+function background(t) {
+  rect(0, 0, 320, 180, '#78c8f8');
+  rect(0, 90, 320, 60, '#98d8f8');
+  for (const [cx, cy, speed] of [[30, 24, 4], [150, 40, 6], [260, 18, 5]]) {
+    const x = (cx + t * speed / 1000) % 360 - 20;
+    rect(x, cy, 30, 8, '#fff');
+    rect(x + 6, cy - 5, 16, 5, '#fff');
+    rect(x + 3, cy + 8, 24, 2, '#d8f0ff');
+  }
+  for (const [cx, r] of [[50, 44], [190, 62], [300, 36]])      // stepped hills
+    for (let h = 0; h < r; h += 4) {
+      const w = Math.round(Math.sqrt(1 - (h / r) ** 2) * r);
+      rect(cx - w, GROUND - h - 4, w * 2, 4, h > r - 10 ? '#88d068' : '#60b050');
+    }
+  rect(0, GROUND, 320, 30, '#a86830');
+  rect(0, GROUND, 320, 6, '#48a838');
+  for (let x = 0; x < 320; x += 8) rect(x, GROUND + 6, 4, 3, '#48a838');
+  for (let x = 0; x < 320; x += 16) {
+    rect(x + 3, GROUND + 14, 3, 2, '#c88848');
+    rect(x + 11, GROUND + 22, 3, 2, '#784818');
+  }
+}
+
+function block(cx, t) {
+  const x = cx - SIZE / 2, y = BLOCK_Y;
+  rect(x, y, SIZE, SIZE, '#402008');
+  rect(x + 1, y + 1, SIZE - 2, SIZE - 2, Math.floor(t / 300) % 3 ? '#f0a828' : '#ffc848');
+  rect(x + 1, y + 1, SIZE - 2, 2, '#ffe898');
+  for (const [a, b] of [[3, 4], [19, 4], [3, 19], [19, 19]]) rect(x + a, y + b, 2, 2, '#804810');
+  ['.####.', '##..##', '....##', '...##.', '..##..', '......', '..##..'].forEach((row, j) =>
+    [...row].forEach((c, i) => {
+      if (c !== '#') return;
+      rect(x + 7 + i * 2, y + 6 + j * 2, 2, 2, '#804810');
+      rect(x + 6 + i * 2, y + 5 + j * 2, 2, 2, '#fff');
+    }));
+}
+
+function chime() {
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  [523, 659, 784, 1047, 784, 1047, 1319].forEach((freq, i) => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    const at = audio.currentTime + i * 0.1, len = i === 6 ? 0.8 : 0.18;
+    o.type = 'square';
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.12, at);
+    g.gain.exponentialRampToValueAtTime(0.001, at + len);
+    o.connect(g).connect(audio.destination);
+    o.start(at);
+    o.stop(at + len);
+  });
+}
+
+function smash(i) {
+  broken = i;
+  held.left = held.right = false;
+  for (let n = 0; n < 24; n++)
+    debris.push({ x: BLOCKS[i] - 10 + (n % 5) * 5, y: BLOCK_Y + (n % 4) * 6, size: n % 3 ? 3 : 5,
+      vx: (Math.random() - .5) * 140, vy: -50 - Math.random() * 120, life: 1.2,
+      color: n % 4 ? '#f0a828' : '#804810' });
+  chime();
+  shownAt = performance.now() + 700;
+  setTimeout(() => popup.classList.add('show'), 700);
+}
+
+function jump() {
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  if (broken >= 0 || hero.rise > 0) return;
+  hero.vy = 215;
+  const o = audio.createOscillator(), g = audio.createGain(), at = audio.currentTime;
+  o.type = 'square';
+  o.frequency.setValueAtTime(220, at);
+  o.frequency.exponentialRampToValueAtTime(520, at + .15);
+  g.gain.setValueAtTime(.06, at);
+  g.gain.exponentialRampToValueAtTime(.001, at + .18);
+  o.connect(g).connect(audio.destination);
+  o.start(at); o.stop(at + .18);
+}
+
+function reset() {
+  if (performance.now() - shownAt < 800) return;
+  popup.classList.remove('show');
+  broken = -1;
+}
+
+let last = performance.now();
+function frame(t) {
+  const dt = Math.max(0, Math.min((t - last) / 1000, .033));
+  last = t;
+  const move = broken >= 0 ? 0 : held.right - held.left;
+  hero.moving = move !== 0;
+  if (move) {
+    hero.x = Math.max(12, Math.min(308, hero.x + move * 90 * dt));
+    hero.dir = move < 0 ? 'left' : 'right';
+    hero.step += dt * 60;
+  }
+  if (hero.rise > 0 || hero.vy > 0) {
+    hero.vy -= 520 * dt;
+    hero.rise = Math.max(0, hero.rise + hero.vy * dt);
+    if (hero.rise === 0) hero.vy = 0;
+    const headTop = GROUND - 19 - hero.rise;
+    const i = BLOCKS.findIndex(cx => Math.abs(cx - hero.x) <= 18);
+    if (broken < 0 && i >= 0 && hero.vy > 0 && headTop <= BLOCK_Y + SIZE) {
+      hero.vy = -30;          // bonk
+      smash(i);
+    }
+  }
+
+  background(t);
+  BLOCKS.forEach((cx, i) => { if (i !== broken) block(cx, t); });
+  drawHero();
+  debris = debris.filter(p => (p.life -= dt) > 0);
+  for (const p of debris) {
+    p.vy += 360 * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    rect(p.x, p.y, p.size, p.size, p.color);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+const KEYS = { ArrowLeft: 'left', ArrowRight: 'right' };
+addEventListener('keydown', e => {
+  const isJump = e.code === 'Space' || e.key === 'ArrowUp';
+  if (KEYS[e.key]) { e.preventDefault(); held[KEYS[e.key]] = true; }
+  else if (isJump || e.key === 'Enter') {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (popup.classList.contains('show')) reset();
+    else if (isJump) jump();
+  }
+});
+addEventListener('keyup', e => {
+  if (KEYS[e.key]) held[KEYS[e.key]] = false;
+  if (e.code === 'Space') e.preventDefault();
+});
+addEventListener('blur', () => { held.left = held.right = false; });
+
+// Touch and mouse controls, for phones
+for (const side of ['left', 'right']) {
+  const b = document.getElementById(side);
+  b.addEventListener('pointerdown', () => held[side] = true);
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel'])
+    b.addEventListener(ev, () => held[side] = false);
+}
+document.getElementById('jump').addEventListener('pointerdown', jump);
+popup.addEventListener('click', reset);
+</script>
+</body>
+</html>

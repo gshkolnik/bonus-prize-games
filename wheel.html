@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bonus Prize Wheel</title>
+<meta name="claude:search" content="A 16-bit style spin-the-wheel prize game with a cute pixel dinosaur. Hold Space to charge the spin power, release, and see which prize the wheel lands on.">
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #12101c; color: #f8f0d8; min-height: 100vh;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+    font-family: "Press Start 2P", "Courier New", monospace; padding: 12px;
+    user-select: none; -webkit-user-select: none;
+  }
+  #stage {
+    position: relative; width: min(100%, 960px, calc((100vh - 130px) * 16 / 9)); min-width: 300px;
+    aspect-ratio: 16 / 9; container-type: inline-size;
+    border: 4px solid #f8f0d8; box-shadow: 0 0 0 4px #5a4a78;
+  }
+  canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+  #popup {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(8, 6, 20, .6);
+  }
+  #popup.show { display: flex; }
+  .box {
+    width: 84%; padding: 4cqw 3cqw; text-align: center; background: #1c2a78;
+    border: .8cqw solid #f8f0d8; box-shadow: 0 0 0 .8cqw #101030, 0 0 0 1.6cqw #e8b830;
+    animation: pop .35s steps(5) both;
+  }
+  .box h1 { font-size: 3.4cqw; color: #ffd840; line-height: 1.6; text-shadow: .4cqw .4cqw #000; }
+  .box p { font-size: 2.8cqw; line-height: 1.8; margin-top: 3cqw; }
+  .box small { display: block; font-size: 1.6cqw; margin-top: 3.5cqw; color: #a8b8f8; }
+  @keyframes pop { from { transform: scale(.1); } 80% { transform: scale(1.08); } to { transform: scale(1); } }
+  .hint { font-size: 10px; line-height: 1.8; text-align: center; color: #b8a8d8; }
+  .pad { display: flex; gap: 12px; }
+  .pad button {
+    font: inherit; font-size: 14px; min-width: 72px; padding: 14px; color: #f8f0d8;
+    background: #5a4a78; border: 3px solid #f8f0d8; touch-action: none; cursor: pointer;
+  }
+  .pad button:active { background: #7a68a0; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="640" height="360" aria-label="A dinosaur beside a prize wheel and a power meter"></canvas>
+  <div id="popup" role="alertdialog" aria-live="assertive">
+    <div class="box">
+      <h1>&#9733; Achievement unlocked &#9733;</h1>
+      <p>You're getting an iPhone upgrade.</p>
+      <small>Press Space to continue</small>
+    </div>
+  </div>
+</div>
+<div class="hint">Hold Space to power up &middot; release to spin<br>(click the game first if keys don't respond)</div>
+<div class="pad"><button id="spin">HOLD TO SPIN</button></div>
+
+<script>
+const ctx = document.getElementById('game').getContext('2d');
+const popup = document.getElementById('popup');
+// Slice 0 is the only one the wheel ever stops on
+const PRIZES = [
+  ['iPHONE', '#e83858'], ['ONE SOCK', '#3878e0'], ['HIGH FIVE', '#f0a020'], ['PET ROCK', '#38a858'],
+  ['NOTHING', '#8858c8'], ['A PICKLE', '#20a0a8'], ['CHORES', '#e06828'], ['A HUG', '#d858a0']
+];
+const TAU = Math.PI * 2, SLICE = TAU / PRIZES.length;
+const CX = 320, CY = 192, R = 144;
+let state = 'idle', rot = SLICE * 2.5, power = 0, charge = 0, spin, shownAt = 0, audio, lastPeg;
+
+const rect = (x, y, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(Math.round(x), Math.round(y), w, h); };
+const mod = a => ((a % TAU) + TAU) % TAU;
+
+// k outline, g green, d spikes, l belly, w eye shine, p cheek
+const DINO_SIDE = [           // facing right; mirrored for left
+  '.........kkkkkk.....',
+  '........kggggggk....',
+  '.......dkgggwkggk...',
+  '......ddkgggkkgggk..',
+  '.......kggggggggkgk.',
+  '......dkgggggppgggk.',
+  '.....ddkggggggkkkk..',
+  '.......kgggggggk....',
+  '.k....dkggglllk.....',
+  'kgk..ddkgggllllkk...',
+  'kggk..kggggllllggk..',
+  '.kggkkgggggllllkk...',
+  '..kggggggggllllk....',
+  '...kkggggggglllk....',
+  '.....kkggggggkk.....'
+];
+const DINO_BACK = [           // walking away, toward the chests
+  '......kkkkkkkk......',
+  '.....kggggggggk.....',
+  '....kgggggggggk.....',
+  '....kggggddggggk....',
+  '....kggggddggggk....',
+  '....kpgggggggppk....',
+  '.....kgggddgggk.....',
+  '......kggddggk......',
+  '.....kggggggggk.....',
+  '...kkgggddddgggkk...',
+  '..kggkgggddgggkggk..',
+  '...kkggggggggggkk...',
+  '....kgggddddgggk....',
+  '....kggggggggggk....',
+  '.....kkggggggkk.....'
+];
+const COLORS = { k: '#143820', g: '#6cd058', d: '#f89030', l: '#f8f0a8', w: '#fff', p: '#f880a0' };
+
+function drawDino(t) {
+  const hop = state === 'won' ? Math.abs(Math.sin(t / 140)) * 24 : 0;
+  const squat = state === 'charging' ? Math.round(power * 3) * 2 : 0;
+  const x = 28, y = 254;
+  rect(x + 10, y + 92, 96, 10, 'rgba(0,0,0,.3)');
+  for (const fx of [30, 60]) {
+    rect(x + fx, y + 78 - hop, 30, 20, COLORS.k);
+    rect(x + fx + 6, y + 78 - hop, 18, 14, COLORS.g);
+  }
+  DINO_SIDE.forEach((row, j) => [...row].forEach((c, i) => {
+    if (c !== '.') rect(x + i * 6, y + j * 6 - hop + squat, 6, 6, COLORS[c]);
+  }));
+}
+
+function text(str, x, y, size, color, align = 'center') {
+  ctx.font = `${size}px "Press Start 2P", "Courier New", monospace`;
+  ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#101030'; ctx.fillText(str, x + 2, y + 2);
+  ctx.fillStyle = color; ctx.fillText(str, x, y);
+}
+
+function scene(t) {
+  rect(0, 0, 640, 360, '#2c2450');
+  for (let x = 0; x < 640; x += 64) rect(x, 0, 32, 300, '#342a5c');
+  rect(0, 300, 640, 60, '#8c5830');
+  for (let y = 300; y < 360; y += 15) rect(0, y, 640, 2, '#5c3418');
+  text('SPIN TO WIN!', CX, 18, 16, '#ffd840');
+}
+
+function wheel(t) {
+  rect(CX - 10, CY, 20, 164, '#5a3418');              // stand
+  rect(CX - 56, 346, 112, 12, '#3c2010');
+  const B = 4;                                        // chunky pixel size
+  for (let y = -R - 12; y < R + 12; y += B)
+    for (let x = -R - 12; x < R + 12; x += B) {
+      const d = Math.hypot(x + B / 2, y + B / 2);
+      if (d > R + 12) continue;
+      const i = Math.floor(mod(Math.atan2(y + B / 2, x + B / 2) - rot) / SLICE) % PRIZES.length;
+      rect(CX + x, CY + y, B, B, d > R + 8 ? '#101030' : d > R ? '#e8b830' : PRIZES[i][1]);
+    }
+  PRIZES.forEach(([name], i) => {
+    ctx.save();
+    ctx.translate(CX, CY);
+    ctx.rotate(rot + (i + .5) * SLICE);
+    text(name, R - 8, 0, 13, '#fff', 'right');
+    ctx.restore();
+  });
+  for (let i = 0; i < 16; i++) {                      // blinking rim lights
+    const a = i * TAU / 16, on = (i + Math.floor(t / 250)) % 2;
+    rect(CX + Math.cos(a) * (R + 4) - 3, CY + Math.sin(a) * (R + 4) - 3, 6, 6, on ? '#fff' : '#a06810');
+  }
+  rect(CX - 16, CY - 16, 32, 32, '#101030');          // hub
+  rect(CX - 12, CY - 12, 24, 24, '#e8b830');
+  rect(CX - 8, CY - 8, 8, 8, '#fff0a0');
+  for (let r = 0; r < 8; r++) {                       // pointer
+    rect(CX - 18 + r * 2, CY - R - 20 + r * 4, 36 - r * 4, 4, '#101030');
+  }
+  for (let r = 0; r < 6; r++) {
+    rect(CX - 14 + r * 2, CY - R - 18 + r * 4, 28 - r * 4, 4, '#f8f0d8');
+  }
+}
+
+function meter() {
+  const x = 556, y = 70, h = 220;
+  text('POWER', x + 22, y - 22, 12, '#f8f0d8');
+  rect(x - 4, y - 4, 52, h + 8, '#f8f0d8');
+  rect(x, y, 44, h, '#101030');
+  for (let i = 0; i < 20; i++)
+    if (i < Math.round(power * 20))
+      rect(x + 4, y + h - (i + 1) * 11 + 2, 36, 8, i < 8 ? '#48d858' : i < 15 ? '#ffd840' : '#f84848');
+  text(Math.round(power * 100) + '%', x + 22, y + h + 24, 12, '#ffd840');
+}
+
+function beep(freq, len, volume) {
+  const o = audio.createOscillator(), g = audio.createGain(), at = audio.currentTime;
+  o.type = 'square'; o.frequency.value = freq;
+  g.gain.setValueAtTime(volume, at);
+  g.gain.exponentialRampToValueAtTime(0.001, at + len);
+  o.connect(g).connect(audio.destination);
+  o.start(at); o.stop(at + len);
+}
+
+function chime() {
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  [523, 659, 784, 1047, 784, 1047, 1319].forEach((freq, i) => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    const at = audio.currentTime + i * 0.1, len = i === 6 ? 0.8 : 0.18;
+    o.type = 'square';
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.12, at);
+    g.gain.exponentialRampToValueAtTime(0.001, at + len);
+    o.connect(g).connect(audio.destination);
+    o.start(at);
+    o.stop(at + len);
+  });
+}
+
+function press() {
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  if (state === 'won') {
+    if (performance.now() - shownAt < 800) return;
+    popup.classList.remove('show');
+    state = 'idle'; power = 0;
+  } else if (state === 'idle') {
+    state = 'charging'; charge = performance.now();
+  }
+}
+
+function release() {
+  if (state !== 'charging') return;
+  state = 'spinning';
+  power = Math.max(power, .05);
+  // The fix is in: pick a spot inside slice 0, then add full turns according to power
+  const spot = SLICE * (.12 + Math.random() * .76);
+  const delta = mod(-Math.PI / 2 - spot - rot);
+  const turns = 2 + Math.round(power * 6);
+  spin = { from: rot, by: turns * TAU + delta, start: performance.now(), ms: 2800 + power * 3200 };
+}
+
+function frame(t) {
+  if (state === 'charging') {
+    const secs = Math.max(0, performance.now() - charge) / 1000;
+    power = 1 - Math.abs((secs / 1.1) % 2 - 1);     // fills, empties, repeats
+  } else if (state === 'spinning') {
+    const p = Math.max(0, Math.min((performance.now() - spin.start) / spin.ms, 1));
+    rot = spin.from + spin.by * (1 - Math.pow(1 - p, 3));
+    const peg = Math.floor(rot / SLICE);
+    if (peg !== lastPeg) beep(880, .03, .04);
+    lastPeg = peg;
+    if (p === 1) {
+      state = 'won';
+      shownAt = performance.now() + 700;
+      chime();
+      setTimeout(() => popup.classList.add('show'), 700);
+    }
+  }
+  scene(t); wheel(t); meter(); drawDino(t);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+const isKey = e => e.code === 'Space';
+addEventListener('keydown', e => { if (isKey(e)) { e.preventDefault(); if (!e.repeat) press(); } });
+addEventListener('keyup', e => { if (isKey(e)) { e.preventDefault(); release(); } });
+addEventListener('blur', () => { if (state === 'charging') { state = 'idle'; power = 0; } });
+
+// Touch and mouse controls, for phones
+const button = document.getElementById('spin');
+button.addEventListener('pointerdown', e => { button.setPointerCapture(e.pointerId); press(); });
+button.addEventListener('pointerup', release);
+button.addEventListener('pointercancel', release);
+popup.addEventListener('click', press);
+</script>
+</body>
+</html>
